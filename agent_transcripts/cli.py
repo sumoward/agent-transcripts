@@ -127,6 +127,10 @@ def _display(rows, action, as_json):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
     cli = parser()
     args = cli.parse_args(argv)
     since = None

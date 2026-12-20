@@ -1,8 +1,10 @@
 import importlib
+import io
 import json
 import os
 import sqlite3
 import stat
+import sys
 import time
 from contextlib import closing
 
@@ -158,6 +160,26 @@ def test_undated_devin_records_do_not_inherit_last_activity(workspace, capsys):
     assert [row["time"] for row in json.loads(capsys.readouterr().out)] == [None]
     assert main(["search", "undated prompt", "--since", str(started), "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == []
+
+
+def test_legacy_output_encoding_escapes_unicode(workspace, tmp_path, monkeypatch):
+    _, export, _ = workspace
+    path = tmp_path / "Claude space" / "日本語.jsonl"
+    path.write_text("{", encoding="utf-8")
+    (export.parent / "unicode.json").write_text(json.dumps({
+        "messages": [{"text": "unicode 日本語"}],
+    }), encoding="utf-8")
+    with (
+        io.TextIOWrapper(io.BytesIO(), encoding="ascii") as stdout,
+        io.TextIOWrapper(io.BytesIO(), encoding="ascii") as stderr,
+        monkeypatch.context() as patch,
+    ):
+        patch.setattr(sys, "stdout", stdout)
+        patch.setattr(sys, "stderr", stderr)
+        assert main(["index"]) == 0
+        assert main(["search", "unicode"]) == 0
+        assert b"unicode \\u65e5" in stdout.buffer.getvalue()
+        assert b"\\u65e5" in stderr.buffer.getvalue()
 
 
 def test_search_without_fts(workspace, capsys, monkeypatch):
