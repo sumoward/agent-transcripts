@@ -130,6 +130,19 @@ def test_search_matches_text_after_nul(workspace, capsys, query):
     assert [row["text"] for row in json.loads(capsys.readouterr().out)] == ["prefix quartz"]
 
 
+def test_index_skips_only_invalid_utf8_lines(workspace, tmp_path, capsys):
+    path = tmp_path / "Claude space" / "new.jsonl"
+    path.write_bytes(
+        b'\xef\xbb\xbf{"sessionId":"before","text":"recoverable"}\n'
+        b'{"sessionId":"invalid","text":"recoverable \xff"}\n'
+        b'{"sessionId":"after","text":"recoverable"}\n'
+    )
+    assert main(["index"]) == 0
+    assert f"{path}: skipped 1 malformed JSONL line(s)" in capsys.readouterr().err
+    assert main(["search", "recoverable", "--agent", "claude", "--json"]) == 0
+    assert {row["session"] for row in json.loads(capsys.readouterr().out)} == {"before", "after"}
+
+
 def test_search_without_fts(workspace, capsys, monkeypatch):
     from agent_transcripts import index
 

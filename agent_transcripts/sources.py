@@ -263,19 +263,19 @@ def claude_entries(root, warn):
         malformed = 0
         sid = path.stem
         try:
-            with path.open(encoding="utf-8-sig") as stream:
-                for line in stream:
+            with path.open("rb") as stream:
+                for number, line in enumerate(stream):
                     if not line.strip():
                         continue
                     try:
-                        row = json.loads(line)
+                        row = json.loads(line.decode("utf-8" if number else "utf-8-sig"))
                     except (ValueError, RecursionError):
                         malformed += 1
                         continue
                     if isinstance(row, dict):
                         sid = string_field(row, "sessionId", "session_id") or sid
                         yield _entry("claude", sid, str(path), row, {})
-        except (OSError, UnicodeError) as exc:
+        except OSError as exc:
             warn(f"{path}: skipped unreadable transcript ({type(exc).__name__})")
         if malformed:
             warn(f"{path}: skipped {malformed} malformed JSONL line(s)")
