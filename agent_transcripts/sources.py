@@ -168,9 +168,13 @@ def load_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def _entry(agent, session, source, record, metadata):
+def _entry(agent, session, source, record, metadata, *, session_summary=False):
     row = record if isinstance(record, dict) else {}
     text, command = extract(record, tool_output=isinstance(record, str))
+    event_dates = ("timestamp", "created_at", "createdAt")
+    metadata_dates = ("last_activity_at", "updated_at", *event_dates) if session_summary else (
+        "created_at", "createdAt",
+    )
     return Entry(
         agent, session, source, text, command,
         string_field(row, "gitBranch", "git_branch", "branch")
@@ -180,8 +184,8 @@ def _entry(agent, session, source, record, metadata):
         string_field(row, "title", "name") or string_field(metadata, "title", "name"),
         next((t for t in (
             timestamp(item.get(key))
-            for item in (row, metadata)
-            for key in ("timestamp", "last_activity_at", "updated_at", "created_at", "createdAt")
+            for item, keys in ((row, event_dates), (metadata, metadata_dates))
+            for key in keys
         ) if t is not None), None),
     )
 
@@ -204,7 +208,9 @@ def devin_entries(root, database, warn):
                     sid = row["id"]
                     if isinstance(sid, (str, int)):
                         metadata[str(sid)] = dict(row)
-                        yield _entry("devin", str(sid), str(database), {}, metadata[str(sid)])
+                        yield _entry(
+                            "devin", str(sid), str(database), {}, metadata[str(sid)], session_summary=True,
+                        )
             else:
                 warn(f"{database}: no recognizable sessions table; indexing files only")
             yield from _devin_messages(conn, database, metadata)

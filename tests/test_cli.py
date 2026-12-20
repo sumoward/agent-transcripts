@@ -143,6 +143,23 @@ def test_index_skips_only_invalid_utf8_lines(workspace, tmp_path, capsys):
     assert {row["session"] for row in json.loads(capsys.readouterr().out)} == {"before", "after"}
 
 
+def test_undated_devin_records_do_not_inherit_last_activity(workspace, capsys):
+    database, _, _ = workspace
+    started = 1_700_000_000
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("ALTER TABLE sessions ADD COLUMN created_at INTEGER")
+        conn.execute("UPDATE sessions SET created_at = ? WHERE id = 'old'", (started,))
+        conn.execute("INSERT INTO prompt_history VALUES ('new', 'undated prompt', 0)")
+    assert main(["index"]) == 0
+    capsys.readouterr()
+    assert main(["search", "git status", "--json"]) == 0
+    assert [row["time"] for row in json.loads(capsys.readouterr().out)] == [started]
+    assert main(["search", "undated prompt", "--json"]) == 0
+    assert [row["time"] for row in json.loads(capsys.readouterr().out)] == [None]
+    assert main(["search", "undated prompt", "--since", str(started), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
 def test_search_without_fts(workspace, capsys, monkeypatch):
     from agent_transcripts import index
 
