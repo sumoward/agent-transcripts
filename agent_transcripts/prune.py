@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -94,8 +95,20 @@ def _unchanged(path, info):
             (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
 
 
+def _private_directory(path):
+    if not path.is_dir():
+        if path.parent != path:
+            _private_directory(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
+
+
+def _private_open(path):
+    return open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
+
+
 def _backup_copy(source, destination):
-    with closing(connect(source)) as src, closing(connect(destination, "rwc")) as dest:
+    _private_open(destination).close()
+    with closing(connect(source)) as src, closing(connect(destination, "rw")) as dest:
         src.backup(dest, progress=_backup_progress)
 
 
@@ -105,7 +118,7 @@ def _backup_progress(status, remaining, total):
 
 
 def _snapshot(database, backup_root, matches):
-    backup_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _private_directory(backup_root)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     directory = Path(tempfile.mkdtemp(prefix=f"{stamp}-", dir=backup_root))
     try:
@@ -116,7 +129,8 @@ def _snapshot(database, backup_root, matches):
             for path, info in matches:
                 if not _unchanged(path, info):
                     raise ValueError(f"transcript changed during backup; no changes made: {path}")
-                shutil.copyfile(path, transcript_backup / path.name)
+                with _private_open(transcript_backup / path.name) as dest, path.open("rb") as src:
+                    shutil.copyfileobj(src, dest)
                 if not _unchanged(path, info):
                     raise ValueError(f"transcript changed during backup; no changes made: {path}")
     except BaseException:
@@ -206,11 +220,10 @@ def restore(database, transcripts, args, notify, warn):
                 live.execute("BEGIN IMMEDIATE")
                 safety = _snapshot(database, args.backup_dir or database.parent / "agx-backups", [])
                 notify(f"Pre-restore backup: {safety}")
-            mode = "rw"
         else:
-            database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            mode = "rwc"
-        with closing(connect(database, mode)) as dest:
+            _private_directory(database.parent)
+            _private_open(database).close()
+        with closing(connect(database, "rw")) as dest:
             src.backup(dest, progress=_backup_progress)
     notify(f"Restored database: {database}")
     if not backup.is_dir():
@@ -218,10 +231,10 @@ def restore(database, transcripts, args, notify, warn):
     for path in sorted((backup / "transcripts").glob("*.json")):
         if not path.is_file() or path.is_symlink():
             continue
-        transcripts.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _private_directory(transcripts)
         destination = transcripts / path.name
         try:
-            dest = destination.open("xb")
+            dest = _private_open(destination)
         except FileExistsError:
             warn(f"Kept existing transcript: {destination}")
             continue

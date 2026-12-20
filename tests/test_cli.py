@@ -1,6 +1,8 @@
 import importlib
 import json
+import os
 import sqlite3
+import stat
 import time
 from contextlib import closing
 
@@ -187,3 +189,22 @@ def test_unknown_foreign_key_rolls_back(workspace, capsys):
     assert "FOREIGN KEY constraint failed" in output.err
     assert contents(database) == before
     assert export.is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_new_backup_and_restored_paths_are_private(workspace, tmp_path):
+    _, export, _ = workspace
+    backup_root = tmp_path / "private" / "backups"
+    restored = tmp_path / "recover" / "devin"
+    umask = os.umask(0)
+    try:
+        assert main(["prune", "--keep", "1", "--apply", "--delete-transcripts",
+                     "--backup-dir", str(backup_root)]) == 0
+        snapshot, = backup_root.iterdir()
+        assert main(["restore", str(snapshot), "--devin-dir", str(restored)]) == 0
+    finally:
+        os.umask(umask)
+    for root in (backup_root.parent, restored.parent):
+        for path in (root, *root.rglob("*")):
+            assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600), path
+    assert (restored / "transcripts" / export.name).is_file()
