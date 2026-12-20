@@ -118,6 +118,18 @@ def test_index_accepts_lone_surrogates_in_json(workspace, capsys):
     assert [row["session"] for row in json.loads(capsys.readouterr().out)] == ["surrogate"]
 
 
+@pytest.mark.parametrize("query", ["quartz", "q"])
+def test_search_matches_text_after_nul(workspace, capsys, query):
+    _, export, _ = workspace
+    (export.parent / "nul.json").write_text(json.dumps({
+        "session_id": "nul", "messages": [{"text": "prefix\x00quartz"}],
+    }), encoding="utf-8")
+    assert main(["index"]) == 0
+    capsys.readouterr()
+    assert main(["search", query, "--session", "nul", "--json"]) == 0
+    assert [row["text"] for row in json.loads(capsys.readouterr().out)] == ["prefix quartz"]
+
+
 def test_search_without_fts(workspace, capsys, monkeypatch):
     from agent_transcripts import index
 

@@ -30,7 +30,7 @@ def _private_file(path):
 
 def _safe_text(value):
     if isinstance(value, str):
-        return value.encode("utf-8", errors="replace").decode("utf-8")
+        return value.encode("utf-8", errors="replace").decode("utf-8").replace("\x00", " ")
     return value
 
 
