@@ -1,0 +1,189 @@
+import importlib
+import json
+import sqlite3
+import time
+from contextlib import closing
+
+import pytest
+
+from agent_transcripts.cli import main
+
+maintenance = importlib.import_module("agent_transcripts.prune")
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    devin = tmp_path / "Devin space"
+    claude = tmp_path / "Claude space"
+    database = devin / "sessions.db"
+    cache = tmp_path / "index.db"
+    transcripts = devin / "transcripts"
+    transcripts.mkdir(parents=True)
+    (claude / "project").mkdir(parents=True)
+    monkeypatch.setenv("AGX_DEVIN_DIR", str(devin))
+    monkeypatch.setenv("AGX_CLAUDE_DIR", str(claude))
+    monkeypatch.setenv("AGX_INDEX_DB", str(cache))
+    monkeypatch.delenv("DEVIN_SESSIONS_DB", raising=False)
+    monkeypatch.setattr(maintenance, "_running", lambda: False)
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.executescript(
+            """PRAGMA journal_mode=WAL;
+               CREATE TABLE sessions (
+                   id TEXT PRIMARY KEY, last_activity_at INTEGER, working_directory TEXT, title TEXT);
+               CREATE TABLE message_nodes (
+                   row_id INTEGER PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
+                   chat_message TEXT, created_at INTEGER);
+               CREATE TABLE prompt_history (session_id TEXT, content TEXT, is_shell INTEGER);
+               CREATE TABLE audit(id INTEGER);
+               CREATE TRIGGER test_message_delete AFTER DELETE ON message_nodes
+               BEGIN INSERT INTO audit VALUES(old.row_id); END;"""
+        )
+        now = time.time()
+        conn.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?)", [
+            ("old", int((now - 60 * 86400) * 1000), "/repo", "Old session"),
+            ("new", int(now), "/repo", "Newest"),
+            ("unknown", None, "/repo", "No timestamp"),
+        ])
+        conn.execute("INSERT INTO message_nodes VALUES (1, 'old', ?, ?)", (
+            json.dumps({"role": "assistant", "content": "Text from Devin's SQLite store"}),
+            int(now - 60 * 86400),
+        ))
+        conn.execute("INSERT INTO prompt_history VALUES ('old', 'git status', 1)")
+    export = transcripts / "custom-name.json"
+    export.write_text(json.dumps({
+        "schema_version": "ATIF-v1.5",
+        "session_id": "old",
+        "git_branch": "feature/audit",
+        "steps": [{"message": "Checking Git", "tool_calls": [
+            {"function_name": "shell", "arguments": {"command": "git switch -c feature/audit"}}
+        ]}],
+    }), encoding="utf-8")
+    (transcripts / "other.json").write_text('{"session_id":"new","steps":[]}', encoding="utf-8")
+    (claude / "project" / "transcript.jsonl").write_text(
+        "\n".join([
+            json.dumps({
+                "sessionId": "claude-session", "gitBranch": "feature/audit", "cwd": "/repo",
+                "timestamp": "2025-06-13T01:02:03Z",
+                "message": {"content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "git switch feature/audit"}},
+                    {"type": "tool_result", "content": [{"text": "A line in the output"}],
+                     "command": "echo not-a-command"},
+                ]},
+            }),
+            "{malformed-tail",
+        ]), encoding="utf-8",
+    )
+    return database, export, cache
+
+
+def contents(database):
+    with closing(sqlite3.connect(database)) as conn:
+        return (
+            conn.execute("SELECT id FROM sessions ORDER BY id").fetchall(),
+            conn.execute("SELECT session_id FROM prompt_history").fetchall(),
+            conn.execute("SELECT id FROM audit").fetchall(),
+        )
+
+
+def test_cross_agent_search(workspace, capsys):
+    assert main(["index"]) == 0
+    output = capsys.readouterr()
+    assert "malformed JSONL line(s)" in output.err
+    assert main(["search", "feature/audit", "--branch", "feature/audit", "--cwd", "/repo",
+                 "--command", "git switch", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert {row["agent"] for row in rows} == {"devin", "claude"}
+    assert main(["search", "--command", "not-a-command", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert main(["search", "SQLite", "--agent", "devin", "--session", "old", "--json"]) == 0
+    assert [row["session"] for row in json.loads(capsys.readouterr().out)] == ["old"]
+    assert main(["search", "Git", "--agent", "claude", "--since", "2025-07-01", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert main(["show", "old", "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)) == 4
+    assert main(["sessions", "--agent", "claude", "--json"]) == 0
+    assert [row["session"] for row in json.loads(capsys.readouterr().out)] == ["claude-session"]
+
+
+def test_search_without_fts(workspace, capsys, monkeypatch):
+    from agent_transcripts import index
+
+    class WithoutFTS(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("CREATE VIRTUAL TABLE"):
+                raise sqlite3.OperationalError("no such module: fts5")
+            return super().execute(sql, *args)
+
+    def no_fts(path, mode, timeout):
+        conn = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode={mode}", uri=True, timeout=timeout,
+            factory=WithoutFTS,
+        )
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "connect", no_fts)
+        assert main(["index"]) == 0
+    assert "using LIKE" in capsys.readouterr().out
+    database, _, cache = workspace
+    command = ["search", "--index-db", str(cache), "feature/audit", "--command", "--json"]
+    assert main(command) == 0
+    assert len(json.loads(capsys.readouterr().out)) == 2
+    assert main(["index", "--index-db", str(database), "--devin-db", str(database)]) == 1
+    assert len(contents(database)[0]) == 3
+
+
+def test_dry_run_backup_prune_and_restore(workspace, capsys):
+    database, export, _ = workspace
+    before = contents(database)
+    plan = ["prune", "--older-than", "30", "--keep", "1", "--delete-transcripts"]
+    assert main(plan) == 0
+    assert "Dry run: 1 session(s), 1 matching transcript file(s)." in capsys.readouterr().out
+    backup_root = database.parent / "agx-backups"
+    assert contents(database) == before
+    assert export.exists() and not backup_root.exists()
+    assert main([*plan, "--apply", "--vacuum"]) == 0
+    output = capsys.readouterr().out
+    assert "WAL checkpoint complete (TRUNCATE). Database vacuumed." in output
+    assert not export.exists()
+    assert (export.parent / "other.json").is_file()
+    assert contents(database) == ([("new",), ("unknown",)], [], [(1,)])
+    snapshot, = backup_root.iterdir()
+    assert str(snapshot) in output
+    assert contents(snapshot / "sessions.db") == before
+    assert (snapshot / "transcripts" / export.name).is_file()
+    assert main(["stats", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["wal_bytes"] == 0
+    assert main(["restore", str(snapshot)]) == 0
+    assert "Pre-restore backup:" in capsys.readouterr().out
+    assert contents(database) == before
+    assert export.read_bytes() == (snapshot / "transcripts" / export.name).read_bytes()
+
+
+def test_apply_rejects_process_or_database_lock(workspace, capsys, monkeypatch):
+    database, export, _ = workspace
+    monkeypatch.setattr(maintenance, "_running", lambda: True)
+    plan = ["prune", "--keep", "1", "--apply"]
+    assert main(plan) == 1
+    assert "Devin appears to be running" in capsys.readouterr().err
+    with closing(sqlite3.connect(database)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        assert main([*plan, "--force"]) == 1
+        assert "database is locked" in capsys.readouterr().err
+    assert len(contents(database)[0]) == 3
+    assert export.exists() and not (database.parent / "agx-backups").exists()
+
+
+def test_unknown_foreign_key_rolls_back(workspace, capsys):
+    database, export, _ = workspace
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("CREATE TABLE new_devin_table(sid TEXT REFERENCES sessions(id))")
+        conn.execute("INSERT INTO new_devin_table VALUES ('old')")
+    before = contents(database)
+    assert main(["prune", "--keep", "1", "--delete-transcripts", "--apply"]) == 1
+    output = capsys.readouterr()
+    assert "Backup:" in output.out
+    assert "FOREIGN KEY constraint failed" in output.err
+    assert contents(database) == before
+    assert export.is_file()

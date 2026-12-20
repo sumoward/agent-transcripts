@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-transcripts"
+version = "0.1.0"
+description = "Search local Devin CLI and Claude Code transcripts and safely prune Devin sessions"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+agent-transcripts = "agent_transcripts.cli:main"
+agx = "agent_transcripts.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_transcripts*"]
+
+[tool.ruff]
+target-version = "py39"
