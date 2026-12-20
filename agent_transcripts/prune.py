@@ -206,9 +206,10 @@ def prune(database, transcripts, args, notify, warn):
 
 def restore(database, transcripts, args, notify, warn):
     _require_stopped(args.force)
+    database = database.resolve()
     backup = args.backup.expanduser()
     source = backup / "sessions.db" if backup.is_dir() else backup
-    if source.resolve() == database.resolve():
+    if source.resolve() == database:
         raise ValueError("backup and live database must be different files")
     with closing(connect(source)) as src:
         _session_schema(src)

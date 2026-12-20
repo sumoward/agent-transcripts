@@ -283,3 +283,17 @@ def test_new_backup_and_restored_paths_are_private(workspace, tmp_path):
         for path in (root, *root.rglob("*")):
             assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600), path
     assert (restored / "transcripts" / export.name).is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlink creation may require Windows privileges")
+def test_restore_through_dangling_database_symlink(workspace, tmp_path):
+    database, _, _ = workspace
+    before = contents(database)
+    assert main(["prune", "--keep", "1", "--apply"]) == 0
+    snapshot, = (database.parent / "agx-backups").iterdir()
+    link = tmp_path / "sessions.db"
+    target = tmp_path / "target" / "sessions.db"
+    link.symlink_to(target)
+    assert main(["restore", str(snapshot), "--devin-db", str(link)]) == 0
+    assert link.is_symlink()
+    assert contents(target) == before
