@@ -28,6 +28,12 @@ def _private_file(path):
     return True
 
 
+def _safe_text(value):
+    if isinstance(value, str):
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+    return value
+
+
 def rebuild(path, devin_root, database, claude_root, warn):
     if path.resolve() == database.resolve():
         raise ValueError("the index cannot overwrite Devin's sessions.db")
@@ -50,7 +56,7 @@ def rebuild(path, devin_root, database, claude_root, warn):
             for entries in (devin_entries(devin_root, database, warn), claude_entries(claude_root, warn)):
                 conn.executemany(
                     "INSERT INTO entries VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (astuple(entry) for entry in entries),
+                    (tuple(map(_safe_text, astuple(entry))) for entry in entries),
                 )
             search_mode = "FTS5 trigram"
             try:

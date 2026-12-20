@@ -107,6 +107,17 @@ def test_cross_agent_search(workspace, capsys):
     assert [row["session"] for row in json.loads(capsys.readouterr().out)] == ["claude-session"]
 
 
+def test_index_accepts_lone_surrogates_in_json(workspace, capsys):
+    _, export, _ = workspace
+    (export.parent / "surrogate.json").write_text(json.dumps({
+        "session_id": "surrogate", "messages": [{"text": "before\ud800 auditable suffix"}],
+    }), encoding="utf-8")
+    assert main(["index"]) == 0
+    capsys.readouterr()
+    assert main(["search", "auditable suffix", "--json"]) == 0
+    assert [row["session"] for row in json.loads(capsys.readouterr().out)] == ["surrogate"]
+
+
 def test_search_without_fts(workspace, capsys, monkeypatch):
     from agent_transcripts import index
 
